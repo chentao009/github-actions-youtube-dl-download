@@ -12,20 +12,42 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Install yt-dlp and deno
+      - name: Install tools
         run: |
           sudo curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp
           sudo chmod a+rx /usr/local/bin/yt-dlp
           curl -fsSL https://deno.land/install.sh | sh
           echo "$HOME/.deno/bin" >> $GITHUB_PATH
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-      - name: Download video
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg jq
+      - name: Download via yt-dlp (multi-client)
+        id: ytdlp
+        continue-on-error: true
         run: |
           mkdir -p downloads
-          while IFS= read -r url; do
-            [ -z "$url" ] && continue
-            yt-dlp --extractor-args "youtube:player_client=tv,web_safari,android" --js-runtimes deno -f "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best" --merge-output-format mp4 -o "downloads/%(title)s_%(id)s.%(ext)s" "$url"
-          done < playlist.txt
+          URL=$(head -1 playlist.txt)
+          for CLIENT in web_embedded tv_embedded mweb android_vr web_safari tv; do
+            echo "=== Trying client: $CLIENT ==="
+            if yt-dlp --extractor-args "youtube:player_client=$CLIENT" --js-runtimes deno -f "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best" --merge-output-format mp4 -o "downloads/%(title)s_%(id)s.%(ext)s" "$URL"; then
+              echo "SUCCESS with $CLIENT"
+              exit 0
+            fi
+          done
+          exit 1
+      - name: Download via Piped API
+        if: steps.ytdlp.outcome != 'success'
+        run: |
+          mkdir -p downloads
+          VID=$(head -1 playlist.txt | grep -oP 'v=\K[^&]+')
+          for INST in pipedapi.kavin.rocks pipedapi.adminforge.de pipedapi.reallyaweso.me pipedapi.leptons.xyz; do
+            echo "=== Trying Piped: $INST ==="
+            JSON=$(curl -s --max-time 25 "https://$INST/streams/$VID")
+            echo "$JSON" | head -c 300
+            STREAM=$(echo "$JSON" | jq -r '.videoStream[]? | .url' | head -1)
+            if [ -n "$STREAM" ] && [ "$STREAM" != "null" ]; then
+              curl -L --max-time 180 "$STREAM" -o downloads/video.mp4 && echo "VIDEO OK" && break
+            fi
+          done
+          ls -la downloads
       - name: Commit video
         run: |
           git config user.email "actions@github.com"
